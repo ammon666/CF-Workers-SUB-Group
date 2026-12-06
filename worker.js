@@ -1,4 +1,4 @@
-// ==================== CF‑Workers‑SUB‑Group 多分组订阅方案【修复版｜新增分组直接编辑｜消除保存刷新】 ====================
+// ==================== CF‑Workers‑SUB‑Group 多分组订阅方案【修复版｜新增分组直接编辑｜消除保存刷新｜403页面安全优化】 ====================
 let adminSecret = 'fallback-admin';
 let FileName = 'CF-Workers-SUB-Group';
 let SUBUpdateTime = 6; // Profile‑Update‑Interval 单位：小时
@@ -174,7 +174,7 @@ export default {
 			if (env.URL302) return Response.redirect(env.URL302, 302);
 			if (env.URL) return await proxyURL(env.URL, urlObj);
 			if (userAgent.indexOf('mozilla') !== -1 && !subTokenParam) {
-				return new Response(noAccessHtml(urlObj, rawAdminToken), {
+				return new Response(noAccessHtml(urlObj), {
 					status: 403,
 					headers: { 'Content-Type': 'text/html; charset=UTF-8' }
 				});
@@ -259,11 +259,8 @@ function nginxDenied() {
 	return '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Access Denied</title></head><body><h1>403 Access Denied</h1><p>Invalid admin access</p></body></html>';
 }
 
-function noAccessHtml(urlObj, rawAdminToken) {
-	const tokenState = rawAdminToken.trim().length === 0
-		? "未配置 ADMIN_TOKEN，后台路径为 /fallback-admin"
-		: "已配置 ADMIN_TOKEN（长度 " + rawAdminToken.trim().length + "），后台路径为 /<你的 ADMIN_TOKEN>" +
-			(rawAdminToken !== rawAdminToken.trim() ? "；检测到该值带有空格/换行，已在本次运行中自动忽略" : "");
+// 【优化】移除密钥长度、diag入口等安全敏感输出，仅保留访问指引
+function noAccessHtml(urlObj) {
 	const html = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">' +
 		'<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
 		'<title>403 路径未匹配</title><style>' +
@@ -277,8 +274,7 @@ function noAccessHtml(urlObj, rawAdminToken) {
 		'<p>这个地址既不是有效的订阅链接，也不是管理面板入口。</p>' +
 		'<p class="grey">订阅链接需要带 <code>?token=xxxx</code>；管理面板需要访问 <code>/&lt;ADMIN_TOKEN&gt;</code>。</p>' +
 		'<p class="grey">当前域名：<code>' + escapeHtml(urlObj.host) + '</code></p>' +
-		'<p class="grey">' + escapeHtml(tokenState) + '</p>' +
-		'<p class="grey">自查：访问 <code>/?diag=1</code> 可看到管理密钥长度、是否带空白字符、分组与订阅数量。</p>' +
+		'<p class="grey">后台路径为 <code>/&lt;你的 ADMIN_TOKEN&gt;</code>。</p>' +
 		'<p class="grey">如果你刚改过域名：确认 Workers 的「自定义域名 / 路由」已经包含这个域名，并且改完环境变量后重新 Deploy 过。</p>' +
 		'</div></body></html>';
 	return html;
@@ -698,7 +694,6 @@ if(ret1.code!==0 || ret2.code!==0){
 	showToast("保存失败","err");
 	return;
 }
-// 局部切回只读，不刷新整页
 const btn = item.querySelector(".edit-btn");
 const nameIn = item.querySelector(".group-name");
 const ta = item.querySelector(".node-area");
