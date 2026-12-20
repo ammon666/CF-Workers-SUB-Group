@@ -95,7 +95,7 @@ export default {
 						}
 						case "updateGroupNodes": {
 							const g = storeData.groups.find(item => item.id === reqData.gid);
-							if (g) g.nodes = Array.isArray(reqData.nodes) ? reqData.nodes.slice(0, 2000) : [];
+							if (g) g.nodes = decodeNodeInputList(Array.isArray(reqData.nodes) ? reqData.nodes : []);
 							break;
 						}
 						case "delGroup": {
@@ -345,6 +345,107 @@ async function getUrlItem(targetUrl, request, uaText, userAgentHeader) {
 	} finally {
 		clearTimeout(timer);
 	}
+}
+
+function decodeNodeInputList(nodes) {
+	const inputNodes = nodes.slice(0, 2000);
+	if (inputNodes.every(node => typeof node === "string")) {
+		const combined = inputNodes.join("\n");
+		if (isBase64NodeInputCandidate(combined)) {
+			return decodeBase64NodeInput(combined).slice(0, 2000);
+		}
+	}
+
+	const result = [];
+	for (const node of inputNodes) {
+		if (typeof node !== "string") {
+			result.push(node);
+			continue;
+		}
+		if (!isBase64NodeInputCandidate(node)) {
+			result.push(node);
+			continue;
+		}
+		result.push(...decodeBase64NodeInput(node));
+	}
+	return result.slice(0, 2000);
+}
+
+function isBase64NodeInputCandidate(input) {
+	const dataLines = input.split(/\r\n|\n|\r/)
+		.map(line => line.trim())
+		.filter(line => line && !/^[#;]/.test(line));
+	if (dataLines.length === 0 || dataLines.some(line => /^[a-z][a-z0-9+.-]*:\/\//i.test(line))) return false;
+
+	const compact = dataLines.join("").replace(/\s/g, "");
+	if (compact.length < 12) return false;
+	const base64Chars = (compact.match(/[A-Za-z0-9+/_=-]/g) || []).length;
+	return base64Chars / compact.length >= 0.9;
+}
+
+function decodeBase64NodeInput(input) {
+	const compact = input.split(/\r\n|\n|\r/)
+		.map(line => line.trim())
+		.filter(line => line && !/^[#;]/.test(line))
+		.join("")
+		.replace(/\s/g, "");
+	if (!compact || !/^[A-Za-z0-9+/_-]+={0,2}$/.test(compact)) {
+		throw new Error("Base64 格式无效：请检查是否包含非法字符或多余填充。支持标准/URL-safe Base64、换行和无 padding。");
+	}
+	if (/[+/]/.test(compact) && /[-_]/.test(compact)) {
+		throw new Error("Base64 格式无效：标准 Base64 与 URL-safe Base64 字符不能混用。");
+	}
+
+	const firstPadding = compact.indexOf("=");
+	const encoded = firstPadding < 0 ? compact : compact.slice(0, firstPadding);
+	const suppliedPadding = firstPadding < 0 ? 0 : compact.length - firstPadding;
+	const remainder = encoded.length % 4;
+	if (remainder === 1) {
+		throw new Error("Base64 格式无效：编码长度不正确。");
+	}
+	const requiredPadding = (4 - remainder) % 4;
+	if (suppliedPadding && (suppliedPadding !== requiredPadding || compact.length % 4 !== 0)) {
+		throw new Error("Base64 格式无效：padding 填充数量不正确。");
+	}
+
+	let decodedText;
+	try {
+		const standardBase64 =
+			encoded.replace(/-/g, "+").replace(/_/g, "/") +
+			"=".repeat(requiredPadding);
+		const binary = atob(standardBase64);
+		if (btoa(binary) !== standardBase64) {
+			throw new Error("non-canonical base64");
+		}
+		const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+		decodedText = new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/^\uFEFF/, "");
+	} catch (err) {
+		if (err && (err.name === "TypeError" || err.name === "RangeError")) {
+			throw new Error("Base64 解码结果不是有效的 UTF-8 文本。");
+		}
+		if (err && err.message === "non-canonical base64") {
+			throw new Error("Base64 格式无效：编码内容不规范。");
+		}
+		throw new Error("Base64 解码失败：请确认复制内容完整且编码正确。");
+	}
+
+	if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/.test(decodedText)) {
+		throw new Error("Base64 解码结果包含非文本控制字符，不是有效的节点列表。");
+	}
+
+	const nodeUriPattern = /^(?:vmess|vless|trojan(?:-go)?|ss|ssr|shadowsocks|shadowsocksr|snell|hysteria2?|hy2|tuic|socks(?:4a?|5h?)?|wireguard|wg|ssh|anytls|mieru|juicity|brook|http|https):\/\/\S+$/i;
+	const lines = decodedText.split(/\r\n|\n|\r/)
+		.map(line => line.trim())
+		.filter(line => line && !/^(?:#|;|\/\/)/.test(line));
+	if (lines.length === 0) {
+		throw new Error("Base64 解码完成，但内容为空或只有注释，没有可导入的节点 URI。");
+	}
+	for (let i = 0; i < lines.length; i++) {
+		if (!nodeUriPattern.test(lines[i])) {
+			throw new Error(`Base64 解码结果第 ${i + 1} 行不是支持的节点 URI；支持 vmess、vless、trojan、ss/ssr、hysteria/hy2、tuic、socks、wireguard、ssh、anytls、mieru、juicity、brook 及 http(s)://。`);
+		}
+	}
+	return lines;
 }
 
 function isValidBase64(str) {
@@ -688,10 +789,14 @@ async function saveGroup(gid){
 const item=document.querySelector('.group-item[data-gid="'+gid+'"]');
 const nameVal=item.querySelector(".group-name").value.trim();
 const nodesVal=item.querySelector(".node-area").value.split("\\n").filter(x=>x.trim());
-const ret1 = await postReq({action:"updateGroupName",gid,name:nameVal});
 const ret2 = await postReq({action:"updateGroupNodes",gid,nodes:nodesVal});
-if(ret1.code!==0 || ret2.code!==0){
-	showToast("保存失败","err");
+if(!ret2 || ret2.code!==0){
+	showToast("节点保存失败：" + (ret2 && ret2.msg ? ret2.msg : "请稍后重试"),"err");
+	return;
+}
+const ret1 = await postReq({action:"updateGroupName",gid,name:nameVal});
+if(!ret1 || ret1.code!==0){
+	showToast("分组名称保存失败：" + (ret1 && ret1.msg ? ret1.msg : "请稍后重试"),"err");
 	return;
 }
 const btn = item.querySelector(".edit-btn");
