@@ -75,6 +75,7 @@ export default {
 						});
 					}
 					const safeStr = (s, max = 100) => String((s || "")).trim().slice(0, max);
+					let createdGroup = null;
 					const sanitizeGids = (gidList) => {
 						if (!Array.isArray(gidList)) return [];
 						return gidList.filter(gid => storeData.groups.some(g => g.id === gid));
@@ -82,11 +83,12 @@ export default {
 
 					switch (reqData.action) {
 						case "addGroup":
-							storeData.groups.unshift({
+							createdGroup = {
 								id: "group_" + Date.now(),
 								name: safeStr(reqData.name || "新分组"),
 								nodes: []
-							});
+							};
+							storeData.groups.unshift(createdGroup);
 							break;
 						case "updateGroupName": {
 							const g = storeData.groups.find(item => item.id === reqData.gid);
@@ -143,7 +145,7 @@ export default {
 							break;
 					}
 					await env.KV.put(KV_STORE_KEY, JSON.stringify(storeData));
-					return new Response(JSON.stringify({ code: 0 }), {
+					return new Response(JSON.stringify(createdGroup ? { code: 0, group: createdGroup } : { code: 0 }), {
 						headers: { "Content-Type": "application/json;charset=utf-8" }
 					});
 				} catch (err) {
@@ -736,7 +738,36 @@ const origin = "${origin}";
 async function postReq(data){
 data._csrf = CSRF_TOKEN;
 const res = await fetch(location.href,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
-return await res.json();
+const responseText = await res.text();
+let responseData;
+try{
+	responseData = JSON.parse(responseText);
+}catch(e){
+	responseData = {msg:responseText || ("HTTP " + res.status)};
+}
+if(!responseData || typeof responseData !== "object" || Array.isArray(responseData)){
+	responseData = {msg:String(responseData ?? "")};
+}
+responseData._httpStatus = res.status;
+return responseData;
+}
+
+function isSessionExpiredResponse(ret){
+if(!ret) return false;
+const status = Number(ret._httpStatus ?? ret.status);
+if(status === 401 || status === 403) return true;
+const message = [ret.msg, ret.error, ret.message, ret._responseText]
+	.filter(value => value !== undefined && value !== null)
+	.join(" ");
+return /\\bcsrf\\b|\\brefresh\\s+admin\\s+page\\b|\\b(?:token|session|login)\\s+(?:(?:has|is)\\s+)?(?:expired|invalid)\\b|\\b(?:expired|invalid)\\s+(?:token|session)\\b/i.test(message);
+}
+
+function saveErrorMessage(action, ret){
+if(isSessionExpiredResponse(ret)){
+	return "管理会话已过期或校验失效，请刷新管理页面；若仍失败请重新登录后再保存";
+}
+const reason = ret && (ret.msg || ret.error || ret.message || ret._responseText);
+return action + "：" + (reason || "请稍后重试");
 }
 
 function showToast(msg, type){
@@ -790,13 +821,13 @@ const item=document.querySelector('.group-item[data-gid="'+gid+'"]');
 const nameVal=item.querySelector(".group-name").value.trim();
 const nodesVal=item.querySelector(".node-area").value.split("\\n").filter(x=>x.trim());
 const ret2 = await postReq({action:"updateGroupNodes",gid,nodes:nodesVal});
-if(!ret2 || ret2.code!==0){
-	showToast("节点保存失败：" + (ret2 && ret2.msg ? ret2.msg : "请稍后重试"),"err");
+if(!ret2 || ret2.code!==0 || isSessionExpiredResponse(ret2)){
+	showToast(saveErrorMessage("节点保存失败",ret2),"err");
 	return;
 }
 const ret1 = await postReq({action:"updateGroupName",gid,name:nameVal});
-if(!ret1 || ret1.code!==0){
-	showToast("分组名称保存失败：" + (ret1 && ret1.msg ? ret1.msg : "请稍后重试"),"err");
+if(!ret1 || ret1.code!==0 || isSessionExpiredResponse(ret1)){
+	showToast(saveErrorMessage("分组名称保存失败",ret1),"err");
 	return;
 }
 const btn = item.querySelector(".edit-btn");
@@ -844,36 +875,65 @@ document.getElementById("addGroupBtn").onclick = async function(){
 		showToast("新增分组失败","err");
 		return;
 	}
-	inp.value="";
-	const respHtml = await fetch(location.href,{cache:"no-store"}).then(r=>r.text());
-	const tempDiv = document.createElement('div');
-	tempDiv.innerHTML = respHtml;
-	const newItemEl = tempDiv.querySelector("#groupEditList .group-item:first-child");
-	if(!newItemEl){
-		showToast("新增成功，请刷新页面查看","ok");
+	const group = ret.group;
+	if(!group || !group.id){
+		showToast("分组已创建，但未收到分组信息，请刷新页面查看","err");
 		return;
 	}
+	inp.value="";
+
+	// 直接用新增接口返回的分组信息构造页面，避免额外 GET 管理页时轮换 CSRF token。
+	const newItemEl = document.createElement("div");
+	newItemEl.className = "group-item";
+	newItemEl.dataset.gid = group.id;
+
+	const nameIn = document.createElement("input");
+	nameIn.type = "text";
+	nameIn.className = "group-name";
+	nameIn.value = group.name || "";
+	nameIn.readOnly = true;
+
+	const newEditBtn = document.createElement("button");
+	newEditBtn.type = "button";
+	newEditBtn.className = "btn edit-btn";
+	newEditBtn.dataset.gid = group.id;
+	newEditBtn.textContent = "编辑";
+
+	const newDelBtn = document.createElement("button");
+	newDelBtn.type = "button";
+	newDelBtn.className = "btn danger";
+	newDelBtn.dataset.gid = group.id;
+	newDelBtn.textContent = "删除";
+
+	const nodeWrap = document.createElement("div");
+	nodeWrap.className = "node-wrap";
+	const textArea = document.createElement("textarea");
+	textArea.className = "node-area";
+	textArea.dataset.gid = group.id;
+	textArea.readOnly = true;
+	nodeWrap.appendChild(textArea);
+
+	newItemEl.appendChild(nameIn);
+	newItemEl.appendChild(newEditBtn);
+	newItemEl.appendChild(newDelBtn);
+	newItemEl.appendChild(nodeWrap);
+
 	const listWrap = document.querySelector("#groupEditList");
-	listWrap.insertAdjacentElement('afterbegin', newItemEl);
+	if(!listWrap){
+		showToast("分组已创建，请刷新页面查看","ok");
+		return;
+	}
+	listWrap.insertAdjacentElement("afterbegin", newItemEl);
 
-	const newEditBtn = newItemEl.querySelector(".edit-btn");
-	const newDelBtn = newItemEl.querySelector(".danger");
 	newEditBtn.onclick = handleGroupEdit;
-	newDelBtn.onclick = function(){
-		const gid = newDelBtn.dataset.gid;
-		delGroup(gid);
-	};
-
+	newDelBtn.onclick = function(){ delGroup(group.id); };
 	closeAllGroupEdit();
-	const gidNew = newEditBtn.dataset.gid;
-	const nameIn= newItemEl.querySelector(".group-name");
-	const textArea= newItemEl.querySelector(".node-area");
 	nameIn.readOnly = false;
 	textArea.readOnly = false;
-	newEditBtn.innerText = "保存";
+	newEditBtn.textContent = "保存";
 	newEditBtn.classList.add("save-green");
-	newEditBtn.onclick = ()=> saveGroup(gidNew);
-	setTimeout(()=>nameIn.focus(), 50);
+	newEditBtn.onclick = () => saveGroup(group.id);
+	setTimeout(function(){ nameIn.focus(); }, 50);
 	showToast("分组已创建，请填写节点","ok");
 };
 document.getElementById("newGroupName").addEventListener("keydown", function(ev){
