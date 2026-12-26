@@ -838,6 +838,18 @@ ta.readOnly=true;
 btn.innerText="编辑";
 btn.classList.remove("save-green");
 btn.onclick=handleGroupEdit;
+
+// 同步更新右侧“勾选分组”区域和所有订阅编辑器中的该分组名称
+const topCheck = document.querySelector('#groupCheckWrap .group-check[value="' + gid + '"]');
+if(topCheck){
+	topCheck.dataset.gname = nameVal;
+	const labelSpan = topCheck.parentElement.querySelector("span");
+	if(labelSpan) labelSpan.textContent = nameVal;
+}
+document.querySelectorAll('.order-row[data-gid="' + gid + '"] .order-name').forEach(function(el){
+	el.textContent = nameVal;
+});
+
 showToast("分组已保存","ok");
 }
 
@@ -882,7 +894,7 @@ document.getElementById("addGroupBtn").onclick = async function(){
 	}
 	inp.value="";
 
-	// 直接用新增接口返回的分组信息构造页面，避免额外 GET 管理页时轮换 CSRF token。
+	// 1. 构造左侧分组编辑卡片
 	const newItemEl = document.createElement("div");
 	newItemEl.className = "group-item";
 	newItemEl.dataset.gid = group.id;
@@ -925,6 +937,84 @@ document.getElementById("addGroupBtn").onclick = async function(){
 	}
 	listWrap.insertAdjacentElement("afterbegin", newItemEl);
 
+	// 2. 同步添加到右侧顶部“勾选分组生成订阅”的复选框列表
+	const checkWrap = document.getElementById("groupCheckWrap");
+	if(checkWrap){
+		const emptyTip = checkWrap.querySelector(".empty-tip");
+		if(emptyTip) emptyTip.remove();
+
+		const labelEl = document.createElement("label");
+		labelEl.className = "check-item";
+
+		const cbEl = document.createElement("input");
+		cbEl.type = "checkbox";
+		cbEl.className = "group-check";
+		cbEl.value = group.id;
+		cbEl.dataset.gname = group.name || "";
+
+		const spanEl = document.createElement("span");
+		spanEl.textContent = group.name || "";
+
+		labelEl.appendChild(cbEl);
+		labelEl.appendChild(spanEl);
+		checkWrap.insertAdjacentElement("afterbegin", labelEl);
+	}
+
+	// 3. 同步添加到右侧所有“已创建订阅列表”的编辑面板（.order-list）中
+	document.querySelectorAll(".sub-item").forEach(function(subItem){
+		const token = subItem.dataset.token;
+		const orderList = subItem.querySelector(".order-list");
+		if(!orderList) return;
+
+		const emptyTip = orderList.querySelector(".empty-tip");
+		if(emptyTip) emptyTip.remove();
+
+		const row = document.createElement("div");
+		row.className = "order-row dim";
+		row.dataset.gid = group.id;
+
+		const badge = document.createElement("span");
+		badge.className = "order-badge";
+
+		const cb = document.createElement("input");
+		cb.type = "checkbox";
+		cb.className = "edit-group-check";
+		cb.value = group.id;
+		cb.addEventListener("change", function(){
+			const ed = document.getElementById("editor-" + token);
+			renumberEditor(ed);
+		});
+
+		const nameSpan = document.createElement("span");
+		nameSpan.className = "order-name";
+		nameSpan.textContent = group.name || "";
+
+		const ctrlSpan = document.createElement("span");
+		ctrlSpan.className = "order-ctrl";
+
+		const upBtn = document.createElement("button");
+		upBtn.type = "button";
+		upBtn.className = "btn small";
+		upBtn.textContent = "↑";
+		upBtn.onclick = function(){ moveGroup(token, group.id, -1); };
+
+		const downBtn = document.createElement("button");
+		downBtn.type = "button";
+		downBtn.className = "btn small";
+		downBtn.textContent = "↓";
+		downBtn.onclick = function(){ moveGroup(token, group.id, 1); };
+
+		ctrlSpan.appendChild(upBtn);
+		ctrlSpan.appendChild(downBtn);
+
+		row.appendChild(badge);
+		row.appendChild(cb);
+		row.appendChild(nameSpan);
+		row.appendChild(ctrlSpan);
+
+		orderList.appendChild(row);
+	});
+
 	newEditBtn.onclick = handleGroupEdit;
 	newDelBtn.onclick = function(){ delGroup(group.id); };
 	closeAllGroupEdit();
@@ -934,7 +1024,7 @@ document.getElementById("addGroupBtn").onclick = async function(){
 	newEditBtn.classList.add("save-green");
 	newEditBtn.onclick = () => saveGroup(group.id);
 	setTimeout(function(){ nameIn.focus(); }, 50);
-	showToast("分组已创建，请填写节点","ok");
+	showToast("分组已创建，右侧列表已同步更新","ok");
 };
 document.getElementById("newGroupName").addEventListener("keydown", function(ev){
 	if(ev.key === "Enter"){ document.getElementById("addGroupBtn").click(); }
